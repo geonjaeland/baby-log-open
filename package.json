@@ -1,0 +1,17 @@
+{
+  "name": "baby-log",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@vercel/functions": "^4.0.7",
+    "pg": "^8.23.1"
+  }
+}
