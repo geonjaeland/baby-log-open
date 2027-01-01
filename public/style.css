@@ -222,3 +222,6 @@ input[type=range] { -webkit-appearance: auto; appearance: auto; accent-color: va
 .k-stash .em { background: var(--pump); } .pool { margin: 18px 4px 0; justify-content: space-between; } .pool h2 { margin: 0; font: 400 17px var(--title); } .pool + .list.flat { margin-top: 8px; } .total { font: 400 26px var(--title); text-align: center; margin: 16px 0 0; } .stashes .btn { margin-top: 18px; } .stashes .fine { margin: 12px 4px 0; } .item .end.hot { color: var(--red); font-weight: 700; }
 .stash .hot.line { color: var(--red); }
 label.f + .f-title { margin-top: 18px; }
+.foods .food { display: flex; align-items: center; gap: 6px; background: var(--fill); border-radius: 14px; padding: 4px 6px; margin-top: 8px; } .food b { flex: 1; min-width: 0; font: 600 16px var(--gothic); } .food button { flex: none; width: 44px; height: 44px; font-size: 20px; } .food .x { color: var(--sub); width: 36px; }
+.food label { display: flex; align-items: center; gap: 5px; color: var(--sub); } .food input { width: 72px; text-align: center; padding: 8px 4px; margin: 0; font: 600 17px var(--gothic); }
+.addfood { display: flex; gap: 8px; margin-top: 8px; } .addfood input { flex: 1; min-width: 0; margin: 0; } .addfood button { flex: none; padding: 0 18px; min-height: 46px; border-radius: 13px; background: var(--tint-soft); color: var(--tint); font-weight: 700; }

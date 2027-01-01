@@ -85,6 +85,16 @@ function cleanDetail(type, subtype, d) {
     if (reactions.some((x) => !REACTIONS.includes(x))) throw wrong();
     if (foods.length) out.foods = foods;
     if (reactions.length) out.reactions = reactions;
+    // 재료마다 먹은 양, 잘 먹은 재료, 반응을 일으킨 것 같은 재료. 적은 재료에 있는 것만 받는다.
+    const pick = (list) => { if (list !== undefined && !Array.isArray(list)) throw wrong(); return foods.filter((x) => (list || []).includes(x)); };
+    if (has(d.grams)) {
+      if (typeof d.grams !== 'object' || Array.isArray(d.grams)) throw wrong();
+      const grams = Object.fromEntries(foods.filter((x) => Object.hasOwn(d.grams, x) && has(d.grams[x])).map((x) => [x, number(d.grams[x], `${x} 양(g)`, 0.1, 1000)]));
+      if (Object.keys(grams).length) out.grams = grams;
+    }
+    const liked = pick(d.liked), suspects = reactions.length ? pick(d.suspects) : [];
+    if (liked.length) out.liked = liked;
+    if (suspects.length) out.suspects = suspects;
   }
   // other는 해열제가 아니라고 고른 약
   if (type === 'med' && d.drug === 'other') {

@@ -49,4 +49,5 @@ export const MIGRATIONS = [
   { name: '0002_med_limits', sql: 'ALTER TABLE baby_log.baby ADD COLUMN med_limits TEXT' },
   { name: '0003_backup', sql: 'ALTER TABLE baby_log.baby ADD COLUMN backup_date TEXT, ADD COLUMN backup_folder TEXT' },
   { name: '0004_photo', sql: 'ALTER TABLE baby_log.baby ADD COLUMN photo TEXT, ADD COLUMN photo_at BIGINT' },
+  { name: '0005_view_key', sql: `ALTER TABLE baby_log.tokens DROP CONSTRAINT IF EXISTS tokens_kind_check, ADD CONSTRAINT tokens_kind_check CHECK (kind IN ('web','widget','view'))` },
 ];

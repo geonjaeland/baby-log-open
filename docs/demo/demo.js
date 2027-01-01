@@ -133,6 +133,7 @@ function answer(method, path, q, b) {
 const real = globalThis.fetch;
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
+  if (url === '/widget.js') return new Response('');
   if (!url.startsWith('/api/')) return real(input, init);
   const [path, query] = url.slice(4).split('?');
   try {

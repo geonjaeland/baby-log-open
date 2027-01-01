@@ -86,6 +86,16 @@ function cleanDetail(type, subtype, d) {
     if (reactions.some((x) => !REACTIONS.includes(x))) throw wrong();
     if (foods.length) out.foods = foods;
     if (reactions.length) out.reactions = reactions;
+    // 재료마다 먹은 양, 잘 먹은 재료, 반응을 일으킨 것 같은 재료. 적은 재료에 있는 것만 받는다.
+    const pick = (list) => { if (list !== undefined && !Array.isArray(list)) throw wrong(); return foods.filter((x) => (list || []).includes(x)); };
+    if (has(d.grams)) {
+      if (typeof d.grams !== 'object' || Array.isArray(d.grams)) throw wrong();
+      const grams = Object.fromEntries(foods.filter((x) => Object.hasOwn(d.grams, x) && has(d.grams[x])).map((x) => [x, number(d.grams[x], `${x} 양(g)`, 0.1, 1000)]));
+      if (Object.keys(grams).length) out.grams = grams;
+    }
+    const liked = pick(d.liked), suspects = reactions.length ? pick(d.suspects) : [];
+    if (liked.length) out.liked = liked;
+    if (suspects.length) out.suspects = suspects;
   }
   // other는 해열제가 아니라고 고른 약
   if (type === 'med' && d.drug === 'other') {
@@ -447,15 +457,16 @@ async function guest(db) {
 
 // 단축어에 주소 하나만 붙여 넣어 쓰는 링크: /api/w/<위젯 키>/<동작>
 const LINK = /^\/w\/([0-9a-f]{64})\/([a-z_]{1,20})$/;
-async function auth(req, db, linkKey) {
+const VIEW = /^\/v\/([0-9a-f]{64})(\/photo)?$/;
+async function auth(req, db, linkKey, kind = 'widget') {
   const bearer = req.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   const token = linkKey || bearer || req.headers.get('cookie')?.match(/(?:^|;\s*)s=([0-9a-f]{64})/)?.[1];
   if (!token) return null;
   const row = await db.prepare(
     'SELECT t.id, t.kind, t.member_id, m.name FROM baby_log.tokens t JOIN baby_log.members m ON m.id=t.member_id WHERE t.hash=?'
   ).bind(await sha256(token)).first();
-  // 쿠키는 웹, Bearer는 위젯 전용
-  return row && row.kind === (linkKey || bearer ? 'widget' : 'web') ? { ...row, token } : null;
+  // 쿠키는 웹, Bearer는 위젯 전용. 보기 전용 키(view)는 /v 주소에서만 통한다.
+  return row && row.kind === (linkKey || bearer ? kind : 'web') ? { ...row, token } : null;
 }
 
 async function join(req, env, db, body) {
@@ -490,6 +501,50 @@ async function issue(db, memberId, kind) {
 
 const EVENT_RANGE = `e.start_at < ?2 AND (e.start_at >= ?1 OR (e.type='sleep' AND (e.end_at IS NULL OR e.end_at > ?1)))`;
 
+async function photo(db) {
+  const row = await db.prepare('SELECT photo FROM baby_log.baby').first();
+  if (!row?.photo) throw new HttpError(404, '사진이 없어요');
+  // 사진이 바뀌면 주소의 v가 바뀐다.
+  return new Response(Buffer.from(row.photo, 'base64'), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+}
+/* ---------- 홈 화면 위젯에 보여줄 내용 ---------- */
+// 메모 내용, 약 이름, 적은 사람은 홈 화면에 나오지 않게 보내지 않는다.
+async function board(db, env) {
+  const now = Date.now(), tz = env.TIME_ZONE, day = dayIn(tz, now);
+  const clock = (t) => new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit', timeZone: tz }).format(t);
+  const minutes = (t) => { const [h, m] = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: tz }).format(t).split(':'); return h * 60 + Number(m); };
+  const from = Math.floor(now / 60e3) * 60e3 - minutes(now) * 60e3;
+  const [baby, list, last, timer, milk, can] = await db.batch([
+    db.prepare('SELECT name, birth, photo_at FROM baby_log.baby'),
+    db.prepare(`SELECT e.type, e.subtype, e.start_at, e.end_at, e.amount, e.detail FROM baby_log.events e WHERE ${EVENT_RANGE} ORDER BY e.start_at, e.created_at`).bind(from, now + 5 * 60e3),
+    db.prepare(`SELECT DISTINCT ON (type) type, subtype, start_at, end_at, amount FROM baby_log.events WHERE type IN ('feed','diaper','sleep') ORDER BY type, start_at DESC, created_at DESC`),
+    db.prepare('SELECT 1 FROM baby_log.feed_timer'),
+    db.prepare(STASH_MARK),
+    db.prepare(`SELECT amount FROM baby_log.events WHERE type='feed' AND subtype='formula' AND amount IS NOT NULL ORDER BY start_at DESC LIMIT 1`),
+  ]);
+  const b = baby.results[0], events = list.results, of = (type, sub) => events.filter((e) => e.type === type && (!sub || e.subtype === sub));
+  const sum = (l) => l.reduce((n, e) => n + (e.amount || 0), 0), dur = (ms) => minuteText(Math.max(0, ms));
+  const nap = (e) => { const m = minutes((e.start_at + (e.end_at ?? now)) / 2); return m >= 480 && m < 1140; };
+  const row = (e) => {
+    const took = e.end_at ? dur(e.end_at - e.start_at) : '', amount = e.amount ? `${e.amount}${e.subtype === 'solid' ? 'g' : 'ml'}` : '';
+    let main = { temp: '체온', med: '약', visit: '병원', note: '메모', supp: '영양제', bath: '목욕', tummy: '터미타임', first: '처음 한 순간' }[e.type] || SUBTYPES[e.type]?.[e.subtype], sub = took;
+    if (e.type === 'feed') { main = main.replace(/\((.+)\)/, ' $1'); sub = [took, amount].filter(Boolean).join(' · '); }
+    if (e.type === 'pump') { main = main.replace(/\((.+)\)/, ' $1'); sub = `${amount}${{ freezer: ' · 냉동', none: '' }[(JSON.parse(e.detail || '{}')).store] ?? ' · 냉장'}`; }
+    if (e.type === 'stash') sub = amount;
+    if (e.type === 'temp') sub = `${e.amount.toFixed(1)}°`;
+    if (e.type === 'sleep') { main = nap(e) ? '낮잠' : '밤잠'; sub = e.end_at ? took : '자는 중'; }
+    return { kind: e.type === 'sleep' && nap(e) ? 'nap' : e.type === 'stash' ? 'pump' : e.type, time: clock(e.start_at), main, sub };
+  };
+  const diff = b ? Math.round((Date.parse(day) - Date.parse(b.birth)) / DAY) : 0, label = !b ? '' : diff < 0 ? `D-${-diff}` : `D+${diff + 1}`;
+  const slept = of('sleep').reduce((n, e) => n + Math.max(0, Math.min(e.end_at ?? now, now) - Math.max(e.start_at, from)), 0);
+  const chips = [b && ['', label], ['수유', `${of('feed').length}번`], sum(of('feed', 'formula')) && ['분유', `${sum(of('feed', 'formula'))}ml`], sum(of('feed', 'pumped')) && ['유축 모유', `${sum(of('feed', 'pumped'))}ml`], ['수면', slept ? dur(slept) : '0분'], ['기저귀', `${of('diaper').length}번`]].filter(Boolean);
+  const { feed: f, diaper, sleep } = Object.fromEntries(last.results.map((e) => [e.type, e])), r = f && row(f), left = (await getStash(db, milk.results[0].mark)).reduce((n, x) => n + x.ml, 0);
+  const [, m, d] = day.split('-').map(Number);
+  return { name: b?.name || '', day: label, date: `${m}월 ${d}일`, time: clock(now), photo_at: b?.photo_at ?? null, chips, rows: events.slice(-7).map(row),
+    feed: f ? { at: f.start_at, text: [r.main, r.sub].filter(Boolean).join(' '), when: `${r.time}, ${r.main.replace(/^모유 (?=.)/, '')}` } : null, diaper: diaper ? { at: diaper.start_at, when: `${clock(diaper.start_at)}, ${row(diaper).main}` } : null,
+    sleep: sleep ? { at: sleep.end_at ?? sleep.start_at, when: `${clock(sleep.end_at ?? sleep.start_at)}부터` } : null, formula: can.results[0]?.amount ?? null, age: !b ? '' : diff < 0 ? `예정일 ${label}` : `생후 ${diff + 1}일`, feeding: !!timer.results.length, sleeping: !!sleep && !sleep.end_at, stash: Math.round(left * 10) / 10 };
+}
+
 async function api(req, env) {
   const db = env.DB;
   const url = new URL(req.url);
@@ -514,6 +569,12 @@ async function api(req, env) {
     const owner = await auth(req, db, link[1]);
     if (!owner) throw new HttpError(401, '끊긴 링크예요. 앱에서 새로 만들어 주세요');
     return text(await quick(db, env, owner, { action: link[2], value: url.searchParams.get('value') ?? undefined, say: true }));
+  }
+
+  const view = req.method === 'GET' && path.match(VIEW);
+  if (view) {
+    if (!await auth(req, db, view[1], 'view')) throw new HttpError(401, '끊긴 위젯이에요');
+    return view[2] ? photo(db) : json(await board(db, env));
   }
 
   const user = (await auth(req, db)) || (isOpen(env) ? await guest(db) : null);
@@ -583,12 +644,7 @@ async function api(req, env) {
     if (!done.meta.changes) throw bad('아이 정보를 먼저 적어 주세요');
     return json({ ok: true });
   }
-  if (route === 'GET /photo') {
-    const row = await db.prepare('SELECT photo FROM baby_log.baby').first();
-    if (!row?.photo) throw new HttpError(404, '사진이 없어요');
-    // 사진이 바뀌면 주소의 v가 바뀐다.
-    return new Response(Buffer.from(row.photo, 'base64'), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
-  }
+  if (route === 'GET /photo') return photo(db);
 
   if (route === 'PUT /settings') {
     if (body.supp_remind !== undefined) await db.prepare('UPDATE baby_log.baby SET supp_remind=?').bind(body.supp_remind ? 1 : 0).run();
@@ -616,7 +672,7 @@ async function api(req, env) {
     const [measures, firsts, solids] = await db.batch([
       db.prepare('SELECT * FROM baby_log.measures ORDER BY date'),
       db.prepare(`SELECT ${COLS} ${FROM} WHERE e.type='first' ORDER BY e.start_at DESC`),
-      db.prepare(`SELECT id, start_at, detail FROM baby_log.events WHERE type='feed' AND subtype='solid' AND detail IS NOT NULL ORDER BY start_at`),
+      db.prepare(`SELECT ${COLS} ${FROM} WHERE e.type='feed' AND e.subtype='solid' AND e.detail IS NOT NULL ORDER BY e.start_at, e.created_at`),
     ]);
     return json({ measures: measures.results, firsts: firsts.results, solids: solids.results });
   }
@@ -661,7 +717,7 @@ async function api(req, env) {
     ]);
     return json({ code: `${code.slice(0, 5)}-${code.slice(5)}` });
   }
-  if (route === 'POST /widget-token') return json({ token: await issue(db, user.member_id, 'widget') });
+  if (route === 'POST /widget-token') return json({ token: await issue(db, user.member_id, body.view ? 'view' : 'widget') });
   if (route === 'GET /devices') {
     const { results } = await db.prepare(
       'SELECT t.id, t.kind, t.created_at, m.name FROM baby_log.tokens t JOIN baby_log.members m ON m.id=t.member_id ORDER BY t.created_at DESC').all();

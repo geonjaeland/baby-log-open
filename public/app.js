@@ -140,7 +140,7 @@ function finishFeed() {
   if (t.side && ms < 2 * 3600e3) return attempt(() => endFeed().catch(async (x) => { await refresh(); throw x; }));
   const amount = stepper(lastAmount(t.subtype), 10, t.subtype === 'solid' ? 50 : 100, 0, `양(${unit(t.subtype)})`), start = String(Math.max(1, Math.round(ms / 60e3)));
   const mins = stepper(start, 1, 10, 0, '먹은 시간(분)');
-  const solid = t.subtype === 'solid' && solidFields(), milk = t.subtype === 'pumped' && milkFrom();
+  const solid = t.subtype === 'solid' && solidFields(null, (g) => { amount.input.value = g; }), milk = t.subtype === 'pumped' && milkFrom();
   openSheet(`${FEED[t.subtype][0]} ${solid ? '이유식' : '수유'} 끝`, [ms >= 2 * 3600e3 && h('p', { class: 'hint' }, '2시간 넘게 켜져 있었어요. 먹은 시간이 맞는지 확인해 주세요.'), !t.side && field(`양 (${unit(t.subtype)}, 비워도 돼요)`, amount.el), milk && milk.el, field('먹은 시간 (분)', mins.el), solid && solid.el], {
     save: () => endFeed({ detail: solid ? solid.value() : milk ? milk.value() : null, amount: amount.input.value, minutes: mins.input.value === start && ms < 2 * 3600e3 ? null : mins.input.value }),
   });
@@ -410,7 +410,7 @@ function describe(e) {
   if (e.type === 'pump') more.push({ freezer: '냉동 보관', none: '보관 안 함' }[d.store] || '냉장 보관');
   if (e.type === 'stash') main = e.subtype === 'move' ? `모유 ${e.amount}ml ${d.place === 'freezer' ? '냉장실로 옮겨 녹임' : '냉동실로 옮김'}` : `${PLACE[d.place][1]} 모유 ${e.amount}ml 버림`;
   if (d.from && d.from !== 'none') more.push(`${PLACE[d.from][1]}실에서 꺼냄`);
-  if (d.foods) more.push(d.foods.join(', '));
+  if (d.foods) more.push(foodText(d));
   if (d.reactions) more.push(`⚠️ ${d.reactions.map((x) => REACTION[x]).join(', ')}`);
   if (e.type === 'note') main = e.note;
   return { emoji, main, hot: !!(d.reactions || stoolHint(d, e.start_at)?.hot), note: e.type === 'note' ? null : [...more, e.note].filter(Boolean).join(' · ') };
@@ -509,7 +509,7 @@ function viewCalendar() {
       picked <= today && h('button', { class: 'btn soft', onclick: () => editFirst(null, picked) }, '✨ 처음 한 순간')),
     picked <= today && h('button', { class: 'btn soft', onclick: () => attempt(async () => { day = picked; tab = 'today'; await refresh(); $('.daynav').scrollIntoView(); }) }, '이날 기록 전체 보기'),
     h('h2', {}, '모아보기'),
-    h('div', { class: 'list' }, [['📏', '성장 그래프', growthSheet], ['✨', '처음 한 순간', firstsSheet], ['🥕', '먹어 본 재료', foodsSheet]].map(([e, name, fn]) => h('button', { class: 'item', onclick: () => attempt(fn) }, em(e), h('span', { class: 'grow' }, name), h('span', { class: 'end' }, '›')))),
+    h('div', { class: 'list' }, [['📏', '성장 그래프', growthSheet], ['✨', '처음 한 순간', firstsSheet], ['🥕', '먹어 본 재료', () => foodsSheet()]].map(([e, name, fn]) => h('button', { class: 'item', onclick: () => attempt(fn) }, em(e), h('span', { class: 'grow' }, name), h('span', { class: 'end' }, '›')))),
   ].filter(Boolean);
 }
 
@@ -731,7 +731,7 @@ function editEvent(type, ev) {
     const amount = stepper(ev ? (ev.subtype === 'solid' ? null : ev.amount) : lastAmount('formula'), 10, 100, 0, '양(ml)');
     const grams = stepper(ev ? (ev.subtype === 'solid' ? ev.amount : null) : lastAmount('solid'), 10, 50, 0, '양(g)');
     const mins = stepper(ev?.end_at ? Math.round((ev.end_at - ev.start_at) / 60e3) : null, 5, 10, 0, '먹은 시간(분)');
-    const milk = milkFrom(ev), aBox = h('div', {}, field('양 (ml)', amount.el), milk.el), solid = solidFields(ev), gBox = h('div', {}, solid.el, field('양 (g)', grams.el)), mBox = h('div', {}, field('먹은 시간 (분, 비워도 돼요)', mins.el));
+    const milk = milkFrom(ev), aBox = h('div', {}, field('양 (ml)', amount.el), milk.el), solid = solidFields(ev, (g) => { grams.input.value = g; }), gBox = h('div', {}, solid.el, field('모두 먹은 양 (g)', grams.el)), mBox = h('div', {}, field('먹은 시간 (분, 비워도 돼요)', mins.el));
     const breast = () => b.subtype.startsWith('breast');
     const sync = () => { milk.el.hidden = b.subtype !== 'pumped'; aBox.hidden = breast() || b.subtype === 'solid'; gBox.hidden = b.subtype !== 'solid'; if (!gBox.hidden) solid.load(); };
     sync();
@@ -963,44 +963,111 @@ function chips(map, chosen, multi, onpick) {
   return box;
 }
 const splitFoods = (s) => [...new Set(s.split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean))];
-// 재료별로 처음 먹은 날, 횟수, 반응을 모은다.
+// 적는 중인 글자도 찾도록 한글을 낱자로 풀어 비교한다. "ㅅㄱㄱ"처럼 첫소리만 적어도 찾는다.
+const CHO = [...'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'], JUNG = [...'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ'], JONG = ['', ...'ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ'];
+const letters = (s, first) => [...s.normalize('NFC').toLowerCase().replace(/\s/g, '')].map((c) => { const n = c.charCodeAt(0) - 0xac00; return n < 0 || n > 11171 ? c : CHO[Math.floor(n / 588)] + (first ? '' : JUNG[Math.floor(n % 588 / 28)] + JONG[n % 28]); }).join('');
+const findFood = (name, q) => letters(name).includes(letters(q)) || letters(name, true).includes(letters(q));
+const foodText = (d) => d.foods.map((x) => (d.grams?.[x] ? `${x} ${d.grams[x]}g` : x)).join(', ');
+// 재료별로 처음 먹은 날, 횟수, 양, 반응을 모은다. 반응은 의심되는 재료를 골랐으면 그 재료에만 표시한다.
 function foodBook(solids) {
   const book = new Map();
-  for (const e of solids) for (const f of detailOf(e).foods || []) {
-    const x = book.get(f) || { name: f, first: e.start_at, last: 0, count: 0, reactions: [] };
-    x.count++; x.last = e.start_at;
-    for (const r of detailOf(e).reactions || []) x.reactions.push([r, e.start_at]);
-    book.set(f, x);
+  for (const e of solids) {
+    const d = detailOf(e);
+    for (const f of d.foods || []) {
+      const x = book.get(f) || { name: f, first: e.start_at, last: 0, count: 0, grams: 0, reactions: [], records: [] };
+      x.count++; x.last = e.start_at; x.grams += d.grams?.[f] || 0; x.liked = !!d.liked?.includes(f); x.records.push(e);
+      if (!d.suspects || d.suspects.includes(f)) for (const r of d.reactions || []) x.reactions.push([r, e.start_at]);
+      book.set(f, x);
+    }
   }
   return [...book.values()];
 }
-function solidFields(ev) {
-  const d = detailOf(ev), foods = h('input', { maxlength: 200, value: (d.foods || []).join(', '), placeholder: '예: 쌀, 소고기, 애호박' });
-  let reactions = d.reactions || [], book = null, asked = false;
-  const fresh = h('p', { class: 'or left', role: 'status' }), known = h('div'), hint = h('p', { class: 'hint', hidden: !reactions.length }, '새 재료를 멈추고 소아과에 물어보세요. 숨쉬기 힘들어하거나 얼굴·입술이 붓거나 축 처지면 바로 119에 전화하세요.');
+// onTotal: 재료마다 적은 양을 더해 전체 양 칸에 넣어 준다.
+function solidFields(ev, onTotal) {
+  const d = detailOf(ev), rows = new Map((d.foods || []).map((x) => [x, { g: d.grams?.[x] ?? '', liked: !!d.liked?.includes(x) }]));
+  let reactions = d.reactions || [], suspects = d.suspects || [], book = null, asked = false;
+  const input = h('input', { maxlength: 200, placeholder: '예: 소고기', autocomplete: 'off', enterkeyhint: 'done', 'aria-label': '재료 이름' }), list = h('div', { class: 'foods' }), known = h('div'), fresh = h('p', { class: 'or left', role: 'status' }), blame = h('div');
+  const hint = h('p', { class: 'hint', hidden: !reactions.length }, '새 재료를 멈추고 소아과에 물어보세요. 숨쉬기 힘들어하거나 얼굴·입술이 붓거나 축 처지면 바로 119에 전화하세요.');
+  const total = () => { const sum = [...rows.values()].reduce((a, r) => a + (parseFloat(String(r.g).replace(',', '.')) || 0), 0); if (sum > 0) onTotal(String(Math.round(sum * 10) / 10)); };
+  const add = (text) => {
+    for (const x of splitFoods(text)) if (!rows.has(x)) rows.set(x, { g: '', liked: !!book?.find((k) => k.name === x)?.liked });
+    input.value = ''; draw();
+  };
+  const suggest = () => {
+    const q = input.value.trim(), match = (book || []).filter((x) => !rows.has(x.name) && (!q || findFood(x.name, q))).sort((a, b) => (q ? b.name.startsWith(q) - a.name.startsWith(q) : 0) || b.last - a.last).slice(0, 8);
+    known.replaceChildren(...[match.length && h('div', { class: 'chips' }, match.map((x) => h('button', { type: 'button', onclick: () => { add(x.name); input.focus(); } }, `${x.reactions.length ? '⚠️' : x.liked ? '❤️' : '+'} ${x.name}`)))].filter(Boolean));
+  };
   const check = () => {
+    suggest();
+    const names = [...rows.keys()];
+    blame.replaceChildren(...(reactions.length && names.length > 1 ? [h('p', { class: 'f-title', style: 'margin-top:14px' }, '어떤 재료 때문인 것 같나요?'), chips(Object.fromEntries(names.map((x) => [x, x])), suspects.filter((x) => rows.has(x)), true, (x) => { suspects = x; }), h('p', { class: 'or left' }, '모르면 비워두세요. 함께 먹은 재료에 모두 표시돼요.')] : []));
     if (!book) return;
-    const list = splitFoods(foods.value), isNew = list.filter((x) => !book.some((k) => k.name === x)), had = book.filter((k) => list.includes(k.name) && k.reactions.length);
+    const isNew = names.filter((x) => !book.some((k) => k.name === x)), had = book.filter((k) => rows.has(k.name) && k.reactions.length);
     fresh.replaceChildren(...[had.length && h('b', { class: 'hot' }, `⚠️ 전에 반응이 있었어요: ${had.map((x) => `${x.name} (${[...new Set(x.reactions.map(([r]) => REACTION[r]))].join(', ')})`).join(', ')}`), had.length && isNew.length && h('br'),
       isNew.length && `🌱 처음 먹는 재료: ${isNew.join(', ')}`, isNew.length > 1 && h('br'), isNew.length > 1 && '새 재료는 하나씩, 3~5일 간격으로 먹이면 반응이 생겼을 때 찾기 쉬워요.'].filter(Boolean));
   };
-  foods.addEventListener('input', check);
+  const draw = () => {
+    list.replaceChildren(...[...rows].map(([name, r]) => {
+      const g = h('input', { inputmode: 'decimal', maxlength: 6, value: r.g, placeholder: '0', 'aria-label': `${name} 양(g)`, oninput: () => { r.g = g.value; total(); } });
+      const like = h('button', { type: 'button', class: 'like', 'aria-label': `${name} 잘 먹어요`, 'aria-pressed': String(r.liked), onclick: () => { r.liked = !r.liked; like.textContent = r.liked ? '❤️' : '🤍'; like.setAttribute('aria-pressed', String(r.liked)); } }, r.liked ? '❤️' : '🤍');
+      return h('div', { class: 'food' }, like, h('b', {}, name), h('label', {}, g, 'g'), h('button', { type: 'button', class: 'x', 'aria-label': `${name} 빼기`, onclick: () => { rows.delete(name); draw(); total(); } }, '×'));
+    }), ...(rows.size ? [h('p', { class: 'or left' }, '잘 먹는 재료는 🤍를 눌러 주세요.')] : []));
+    check();
+  };
+  input.addEventListener('input', () => { if (/[,，、\n]/.test(input.value)) add(input.value); else suggest(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(input.value); } });
   const load = async () => {
     if (asked) return;
     asked = true;
     try { book = foodBook((await call('GET', '/growth')).solids.filter((e) => e.id !== ev?.id)); } catch { asked = false; return; }
-    const recent = [...book].sort((a, b) => b.last - a.last).slice(0, 8);
-    if (recent.length) known.replaceChildren(h('div', { class: 'chips' }, recent.map((x) => h('button', { type: 'button', onclick: () => { foods.value = splitFoods(`${foods.value},${x.name}`).join(', '); check(); } }, `+ ${x.name}`))));
     check();
   };
-  const el = h('div', {}, field('재료 (쉼표로 나눠 적어요)', foods), known, fresh, h('p', { class: 'f-title', style: 'margin-top:14px' }, '반응이 있었나요? (없으면 비워두세요)'), chips(REACTION, reactions, true, (x) => { reactions = x; hint.hidden = !x.length; }), hint);
+  const el = h('div', {}, h('p', { class: 'f-title', style: 'margin-top:14px' }, '재료와 먹은 양'), list, h('div', { class: 'addfood' }, input, h('button', { type: 'button', onclick: () => { add(input.value); input.focus(); } }, '추가')), known, fresh,
+    h('p', { class: 'f-title', style: 'margin-top:14px' }, '반응이 있었나요? (없으면 비워두세요)'), chips(REACTION, reactions, true, (x) => { reactions = x; hint.hidden = !x.length; check(); }), blame, hint);
+  draw();
   if (!ev && S.timer?.subtype === 'solid') load();
-  return { el, load, value: () => ({ foods: splitFoods(foods.value), reactions }) };
+  // 추가를 누르지 않고 바로 저장해도 적던 재료가 빠지지 않게 한다.
+  return { el, load, value: () => { add(input.value); const all = [...rows]; return { foods: all.map(([x]) => x), grams: Object.fromEntries(all.filter(([, r]) => String(r.g).trim()).map(([x, r]) => [x, r.g])), liked: all.filter(([, r]) => r.liked).map(([x]) => x), reactions, suspects }; } };
 }
-async function foodsSheet() {
-  const book = foodBook((await call('GET', '/growth')).solids).sort((a, b) => b.first - a.first);
-  openSheet('🥕 먹어 본 재료', [h('p', {}, book.length ? `지금까지 ${book.length}가지를 먹어 봤어요. 반응은 그때 함께 먹은 재료에 모두 표시돼요.` : '이유식을 기록할 때 재료를 적으면 여기에 모여요.'),
-    book.length > 0 && h('div', { class: 'list flat' }, book.map((x) => h('div', { class: 'item' }, em(x.reactions.length ? '⚠️' : '🥕'), h('span', { class: 'grow note' }, x.name, h('br'), h('span', { class: x.reactions.length ? 'hot small' : 'sub' }, x.reactions.length ? x.reactions.map(([r, t]) => `${REACTION[r]} (${dayName(ymd(t))})`).join(', ') : `처음 먹은 날 ${dayName(ymd(x.first))}`)), h('span', { class: 'end' }, `${x.count}번`))))]);
+const FOOD_TABS = { all: ['🥕', '먹어 본 재료', () => true], liked: ['❤️', '선호 재료', (x) => x.liked], hot: ['⚠️', '알레르기 반응', (x) => x.reactions.length > 0] };
+const reacted = (x) => x.reactions.map(([r, t]) => `${REACTION[r]} (${dayName(ymd(t))})`).join(', ');
+async function foodsSheet(tab = 'all') {
+  const book = foodBook((await call('GET', '/growth')).solids).sort((a, b) => b.first - a.first), box = h('div'), seg = h('div', { class: 'seg', role: 'group', 'aria-label': '재료 종류' });
+  const empty = { all: '이유식을 기록할 때 재료를 적으면 여기에 모여요.', liked: '이유식을 기록할 때 재료 옆의 🤍를 누르면 여기에 모여요.', hot: '아직 반응이 있었던 재료가 없어요.' };
+  const draw = () => {
+    seg.replaceChildren(...Object.entries(FOOD_TABS).map(([k, [, name, ok]]) => h('button', { type: 'button', 'aria-pressed': String(k === tab), onclick: () => { tab = k; draw(); } }, `${{ all: '전체', liked: '❤️ 선호', hot: '⚠️ 반응' }[k]} ${book.filter(ok).length}`)));
+    const list = book.filter(FOOD_TABS[tab][2]);
+    box.replaceChildren(...[!list.length && h('p', {}, empty[tab]), list.length > 0 && h('div', { class: 'list flat' }, list.map((x) => h('button', { type: 'button', class: 'item', onclick: () => foodSheet(x, tab) }, em(x.reactions.length ? '⚠️' : x.liked ? '❤️' : '🥕'), h('span', { class: 'grow note' }, x.name, h('br'), h('span', { class: x.reactions.length ? 'hot small' : 'sub' }, x.reactions.length ? reacted(x) : `처음 먹은 날 ${dayName(ymd(x.first))}`)), h('span', { class: 'end' }, `${x.count}번 ›`)))),
+      tab === 'hot' && list.length > 0 && h('p', { class: 'hint' }, '기록한 반응을 모은 것이고 알레르기 진단은 아니에요. 다시 먹이기 전에 소아과에 물어보세요.')].filter(Boolean));
+  };
+  draw();
+  openSheet('🥕 먹어 본 재료', [seg, box]);
+}
+function foodSheet(x, tab) {
+  const last = x.records.at(-1), d = detailOf(last);
+  openSheet(`${x.reactions.length ? '⚠️' : '🥕'} ${x.name}`, [
+    x.reactions.length > 0 && h('p', { class: 'hint' }, `반응이 있었어요: ${reacted(x)}`),
+    h('p', {}, `${x.count}번 먹었어요.${x.grams ? ` 적은 양을 모두 더하면 ${Math.round(x.grams * 10) / 10}g이에요.` : ''}`),
+    h('button', { type: 'button', class: 'btn soft', style: 'margin-top:14px', onclick: () => attempt(async () => {
+      const liked = (d.liked || []).filter((n) => n !== x.name);
+      await call('PUT', `/events/${last.id}`, { ...last, detail: { ...d, liked: x.liked ? liked : [...liked, x.name] } });
+      await refresh(); await foodsSheet(tab);
+    }) }, x.liked ? '🤍 선호 재료에서 빼기' : '❤️ 선호 재료로 표시하기'),
+    h('div', { class: 'list flat' }, [...x.records].reverse().slice(0, 50).map((e) => h('button', { type: 'button', class: 'item', onclick: () => editEvent('feed', e) }, em('🥣'), h('span', { class: 'grow note' }, `${dayName(ymd(e.start_at))} ${hm(e.start_at)}`, h('br'), h('span', { class: 'sub' }, foodText(detailOf(e)))), h('span', { class: 'end' }, '수정')))),
+    h('button', { type: 'button', class: 'link', onclick: () => attempt(() => foodsSheet(tab)) }, '‹ 재료 목록으로'),
+  ]);
+}
+// 아이 정보에 보여줄 재료 요약
+function foodCards() {
+  const box = h('div');
+  call('GET', '/growth').then(({ solids }) => {
+    const book = foodBook(solids).sort((a, b) => b.last - a.last);
+    box.replaceChildren(h('p', { class: 'f-title', style: 'margin-top:18px' }, '이유식 재료'), h('div', { class: 'list flat' }, Object.entries(FOOD_TABS).map(([k, [e, name, ok]]) => {
+      const list = book.filter(ok);
+      return h('button', { type: 'button', class: 'item', onclick: () => attempt(() => foodsSheet(k)) }, em(e), h('span', { class: 'grow note' }, name, h('br'), h('span', { class: 'sub' }, list.length ? `${list.slice(0, 4).map((x) => x.name).join(', ')}${list.length > 4 ? ' 등' : ''}` : '아직 없어요')), h('span', { class: 'end' }, `${list.length}가지 ›`));
+    })));
+  }).catch(() => {});
+  return box;
 }
 
 const SIZE = { weight: ['몸무게', 'kg'], height: ['키', 'cm'], head: ['머리둘레', 'cm'] };
@@ -1124,7 +1191,7 @@ function viewSettings() {
     h('h2', {}, '알림'),
     h('div', { class: 'list' }, item('☀️', '영양제 안 먹인 날 알려주기', () => attempt(async () => { await call('PUT', '/settings', { supp_remind: !S.baby.supp_remind }); await refresh(); }), S.baby.supp_remind ? '켜짐' : '꺼짐'), item('⏰', '아이폰 알림으로 받기', suppGuide)),
     h('h2', {}, '아이폰 위젯'),
-    h('div', { class: 'list' }, item('⚡️', '단축어 위젯 만들기', widgetGuide)),
+    h('div', { class: 'list' }, !S.guest && item('🖼️', '기록이 보이는 위젯 만들기', boardGuide), item('⚡️', '단축어 위젯 만들기', widgetGuide)),
     h('h2', {}, '기록 보관'),
     h('div', { class: 'list' }, item('☁️', '백업하기', backupSheet, S.baby.backup_date ? dayName(S.baby.backup_date) : '아직 안 했어요'), item('📂', '백업 불러오기', () => pickBackup()), item('⏰', '분기마다 아이폰 알림 받기', backupGuide)),
     h('h2', {}, '화면'),
@@ -1143,7 +1210,7 @@ const invite = () => attempt(async () => {
 });
 const devices = () => attempt(async () => {
   const list = await call('GET', '/devices');
-  openSheet('📱 연결된 기기', h('div', { class: 'list' }, list.map((d) => h('div', { class: 'item' }, em(d.kind === 'widget' ? '⚡️' : '📱'), h('span', { class: 'grow' }, `${d.name}${d.current ? ' (지금 이 기기)' : ''}`, h('br'), h('span', { class: 'sub' }, `${d.kind === 'widget' ? '위젯' : '웹앱'} · ${dayName(ymd(d.created_at))} 연결`)), h('button', { type: 'button', class: 'link danger', onclick: () => attempt(async () => { await call('DELETE', `/devices/${d.id}`); if (d.current) return showJoin(); await devices(); }) }, '끊기')))));
+  openSheet('📱 연결된 기기', h('div', { class: 'list' }, list.map((d) => h('div', { class: 'item' }, em({ widget: '⚡️', view: '🖼️' }[d.kind] || '📱'), h('span', { class: 'grow' }, `${d.name}${d.current ? ' (지금 이 기기)' : ''}`, h('br'), h('span', { class: 'sub' }, `${{ widget: '위젯', view: '보이는 위젯' }[d.kind] || '웹앱'} · ${dayName(ymd(d.created_at))} 연결`)), h('button', { type: 'button', class: 'link danger', onclick: () => attempt(async () => { await call('DELETE', `/devices/${d.id}`); if (d.current) return showJoin(); await devices(); }) }, '끊기')))));
 });
 /* ---------- 내려받기 ---------- */
 async function allData() {
@@ -1157,7 +1224,7 @@ function toCsv(data) {
   const rows = [], add = (date, time, kind, what, amount, u, end, mins, note, by) => rows.push([date, time, kind, what, amount, u, end, mins, note, by]);
   for (const e of data.events) {
     const d = detailOf(e), sub = { feed: FEED, pump: PUMP, diaper: DIAPER, stash: STASH }[e.type]?.[e.subtype]?.[1];
-    const what = [plainName(sub), e.title, e.type === 'pump' && describe(e).note.split(' · ')[0], (d.from || d.place) && PLACE[d.from || d.place]?.[1], d.color && COLOR[d.color].split(' ').slice(1).join(' '), d.texture && TEXTURE[d.texture], d.foods && `재료: ${d.foods.join(', ')}`, d.reactions && `반응: ${d.reactions.map((x) => REACTION[x]).join(', ')}`].filter(Boolean).join(' / ');
+    const what = [plainName(sub), e.title, e.type === 'pump' && describe(e).note.split(' · ')[0], (d.from || d.place) && PLACE[d.from || d.place]?.[1], d.color && COLOR[d.color].split(' ').slice(1).join(' '), d.texture && TEXTURE[d.texture], d.foods && `재료: ${foodText(d)}`, d.liked && `잘 먹음: ${d.liked.join(', ')}`, d.reactions && `반응: ${d.reactions.map((x) => REACTION[x]).join(', ')}${d.suspects ? ` (의심 재료: ${d.suspects.join(', ')})` : ''}`].filter(Boolean).join(' / ');
     add(ymd(e.start_at), e.type === 'first' ? '' : hm(e.start_at), KIND[e.type][1], what, e.amount, e.amount === null ? '' : e.type === 'temp' ? '°C' : e.type === 'pump' ? 'ml' : unit(e.subtype), e.end_at ? local(e.end_at).replace('T', ' ') : '', e.end_at ? Math.round((e.end_at - e.start_at) / 60e3) : '', e.note, e.member);
   }
   for (const x of data.measures) for (const [k, [name, u]] of Object.entries(SIZE)) if (x[k]) add(x.date, '', '성장 기록', name, x[k], u, '', '', x.note, '');
@@ -1312,6 +1379,24 @@ function widgetGuide() {
     h('button', { type: 'button', class: 'link', onclick: customGuide }, '누를 때마다 양이나 체온을 적는 버튼 만들기'),
   ]);
 }
+// Scriptable 앱에 붙여 넣을 코드에 이 집 주소와 보기 전용 키를 넣어 준다.
+function boardGuide() {
+  const copy = h('button', { type: 'button', class: 'btn', hidden: true }, '📋 코드 복사하기'), make = h('button', { type: 'button', class: 'btn', onclick: () => attempt(async () => {
+    const res = await fetch('/widget.js');
+    if (!res.ok) throw new Error('코드를 불러오지 못했어요. 다시 눌러 주세요');
+    const source = await res.text(), { token } = await call('POST', '/widget-token', { view: true }), pen = await call('POST', '/widget-token');
+    const code = source.replace('__SITE__', location.origin).replace('__KEY__', token).replace('__PEN__', pen.token);
+    copy.onclick = () => attempt(async () => { await navigator.clipboard.writeText(code); copy.textContent = '✅ 복사했어요 (다시 복사하기)'; });
+    copy.hidden = false; make.hidden = true;
+  }) }, '위젯 코드 만들기');
+  openSheet('🖼️ 기록이 보이는 위젯', [
+    h('p', {}, '홈 화면에서 기록을 보고 버튼으로 적어요. 무료 앱 Scriptable이 필요해요.'),
+    h('div', { style: 'margin-top:14px' }, make, copy),
+    h('ol', {}, h('li', {}, '앱스토어에서 Scriptable을 설치해요.'), h('li', {}, '위에서 코드를 만들고 복사해요.'), h('li', {}, 'Scriptable에서 +를 누르고 붙여 넣은 뒤 완료를 눌러요.'),
+      h('li', {}, '홈 화면을 길게 눌러 Scriptable 위젯을 추가해요.'), h('li', {}, '추가한 위젯을 길게 눌러 위젯 편집을 열고, Script에서 붙여 넣은 것을 골라요.'), h('li', {}, '크기에 따라 달라요. 작은 것은 수유 시간, 중간은 버튼 카드, 큰 것은 오늘 기록이에요.'), h('li', {}, '작은 위젯의 Parameter에 “사진”을 적으면 아이 사진과 날짜가 나와요.'), h('li', {}, 'Scriptable에서 코드를 누르면 배경을 투명하게 바꿀 수 있어요.')),
+    h('p', { class: 'hint' }, '코드에는 기록을 보고 적을 수 있는 키가 들어 있으니 가족 외에는 보내지 마세요. 연결된 기기에서 언제든 끊을 수 있어요.'),
+  ]);
+}
 function customGuide() {
   const keyBox = h('div', {}, h('button', { type: 'button', class: 'btn', onclick: () => attempt(async () => {
     const { token } = await call('POST', '/widget-token');
@@ -1375,7 +1460,7 @@ function photoPicker() {
     save: async () => { if (img) await call('PUT', '/photo', { photo: canvas.toDataURL('image/jpeg', 0.85).split(',')[1] }); else if (gone && S.baby.photo_at) await call('PUT', '/photo', { photo: null }); },
   };
 }
-function babySheet() { const f = babyFields(), p = photoPicker(); openSheet('👶 아이 정보', [p.el, f.parts], { save: async () => { await p.save(); await f.save(); } }); }
+function babySheet() { const f = babyFields(), p = photoPicker(); openSheet('👶 아이 정보', [p.el, f.parts, foodCards()], { save: async () => { await p.save(); await f.save(); } }); }
 function simpleScreen(emoji, title, sub, parts, label, save) {
   $('#tabs').hidden = true;
   const err = h('p', { class: 'err', role: 'alert' });

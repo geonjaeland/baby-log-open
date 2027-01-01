@@ -96,6 +96,17 @@ test('위젯', async () => {
   await ok('DELETE', `/devices/${d.id}`);
   assert.equal((await q('pee'))[0], 401);
 });
+test('보이는 위젯 키는 오늘 기록을 보기만 한다', async () => {
+  const { token } = await ok('POST', '/widget-token', { view: true }), eid = id(), none = { cookie: '' };
+  await ok('PUT', `/events/${eid}`, { type: 'note', start_at: Date.now(), note: '비밀 메모' });
+  const res = await req('GET', `/v/${token}`, undefined, none), d = await res.json();
+  assert.equal(res.status, 200); assert.match(d.day, /^D[+-]\d+$/); assert.equal(typeof d.stash, 'number'); assert.ok(d.rows.length && d.rows.length <= 7); assert.ok(d.rows.every((r) => r.main && r.time)); assert.match(d.age, /생후 \d+일|예정일 D-/); for (const k of ['feed', 'diaper', 'sleep']) if (d[k]) assert.match(d[k].when, /[전후] \d+:\d\d/);
+  assert.doesNotMatch(JSON.stringify(d), /비밀 메모|undefined|NaN/);
+  for (const [m, p, h] of [['GET', `/w/${token}/pee`, none], ['GET', '/export', { cookie: `s=${token}` }], ['POST', '/quick', { cookie: '', authorization: `Bearer ${token}` }], ['GET', `/v/${'a'.repeat(64)}`, none]]) assert.equal((await req(m, p, m === 'POST' ? { action: 'pee' } : undefined, h)).status, 401, p);
+  const writer = (await ok('POST', '/widget-token')).token; assert.equal((await req('GET', `/v/${writer}`, undefined, none)).status, 401, '기록용 키로는 못 본다');
+  for (const x of (await ok('GET', '/devices')).filter((x) => x.kind !== 'web')) await ok('DELETE', `/devices/${x.id}`);
+  assert.equal((await req('GET', `/v/${token}`, undefined, none)).status, 401); await ok('DELETE', `/events/${eid}`);
+});
 test('단축어 링크는 주소만으로 기록하고, 다른 것은 못 한다', async () => {
   const { token } = await ok('POST', '/widget-token'), n = async () => (await (await req('GET', '/export')).json()).events.length;
   const get = async (p, headers = {}, method = 'GET') => { const r = await req(method, p, method === 'GET' ? undefined : {}, headers); return [r.status, await r.text(), r.headers]; };
@@ -168,6 +179,10 @@ test('대변 색, 이유식 재료, 영양제, 처음 한 순간', async () => {
   assert.equal((await find((await put({ type: 'diaper', subtype: 'pee', detail: { color: 'red' } }))[1])).detail, null);
   for (const x of [{ type: 'diaper', subtype: 'poo', detail: { color: 'pink' } }, { type: 'feed', subtype: 'solid', detail: { foods: '쌀' } }, { type: 'feed', subtype: 'solid', detail: { reactions: ['x'] } }, { type: 'supp' }, { type: 'first' }]) assert.equal((await put(x))[0], 400, JSON.stringify(x));
   await put({ type: 'feed', subtype: 'solid', amount: 50, detail: { foods: ['쌀', ' 소고기 ', '쌀'], reactions: ['hives'] } });
+  const [, meal] = await put({ type: 'feed', subtype: 'solid', amount: 30.5, detail: { foods: ['쌀', '배'], grams: { 쌀: '20', 배: 10.5, 없음: 5 }, liked: ['배', '없음'], reactions: ['hives'], suspects: ['배'] } });
+  assert.deepEqual(JSON.parse((await find(meal)).detail), { foods: ['쌀', '배'], reactions: ['hives'], grams: { 쌀: 20, 배: 10.5 }, liked: ['배'], suspects: ['배'] });
+  for (const detail of [{ foods: ['쌀'], grams: [1] }, { foods: ['쌀'], grams: { 쌀: -3 } }, { foods: ['쌀'], liked: '쌀' }]) assert.equal((await put({ type: 'feed', subtype: 'solid', detail }))[0], 400);
+  await ok('DELETE', `/events/${meal}`);
   await put({ type: 'first', title: '뒤집기' });
   const g = await ok('GET', '/growth');
   assert.deepEqual(JSON.parse(g.solids.at(-1).detail), { foods: ['쌀', '소고기'], reactions: ['hives'] });
