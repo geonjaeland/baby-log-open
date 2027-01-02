@@ -4,6 +4,8 @@ const SITE = '__SITE__', KEY = '__KEY__', PEN = '__PEN__';
 const INK = new Color('#20222e'), SUB = new Color('#5a5870'), CHIP = new Color('#ffe08a', 0.75), WHITE = new Color('#ffffff');
 const DOTS = { feed: '#f0a500', sleep: '#8f7be8', nap: '#f47b45', diaper: '#3fb58f', pump: '#ec7fa3', temp: '#e5484d', med: '#e5484d' };
 const files = FileManager.local(), path = (n) => files.joinPath(files.documentsDirectory(), `aiharu-${n}`);
+// 누르면 이 코드가 Scriptable에서 열린다. 그때 아이폰이 위젯도 새로 고친다.
+const link = (act) => `scriptable:///run/${encodeURIComponent(Script.name())}?do=${act}`;
 const bold = (n) => Font.boldRoundedSystemFont(n), plain = (n) => Font.mediumRoundedSystemFont(n);
 
 // 화면 캡처의 높이 → [작은 위젯, 너비, 큰 위젯 높이, 왼쪽, 오른쪽, 위, 가운데, 아래] (픽셀)
@@ -46,8 +48,8 @@ function dot(color, line) {
 function today(w, d, family) {
   const big = family === 'large';
   w.setPadding(16, 18, 12, 18);
-  const head = w.addStack(); head.bottomAlignContent();
-  text(head, '오늘', bold(20)); head.addSpacer(7); text(head, `${d.date} · ${d.time} 기준`, plain(12), SUB); head.addSpacer(); text(head, d.name, bold(14));
+  const head = w.addStack(); head.bottomAlignContent(); head.url = link('refresh');
+  text(head, '오늘', bold(20)); head.addSpacer(7); text(head, `${d.date} · 🔄 ${d.time}`, plain(12), SUB); head.addSpacer(); text(head, d.name, bold(14));
   w.addSpacer(8);
   for (const line of big ? [d.chips.slice(0, 3), d.chips.slice(3, 6)] : [d.chips.slice(0, 3)]) {
     if (!line.length) continue;
@@ -81,12 +83,12 @@ function card(w, d) {
   // 카드에서 사진을 뺀 너비. 기기마다 위젯 크기가 조금씩 다르다.
   const wide = (Device.isPad() ? 300 : Math.min(364, Math.max(320, Device.screenSize().width - 58))) - 108;
   const all = w.addStack(); all.centerAlignContent();
-  const who = all.addStack(); who.layoutVertically(); who.size = new Size(66, 0);
+  const who = all.addStack(); who.layoutVertically(); who.size = new Size(66, 0); who.url = link('refresh');
   const mid = (fn) => { const r = who.addStack(); r.addSpacer(); fn(r); r.addSpacer(); };
   mid((r) => {
     if (d.photo_at && files.fileExists(path('face.jpg'))) { const i = r.addImage(files.readImage(path('face.jpg'))); i.imageSize = new Size(56, 56); i.cornerRadius = 28; } else text(r, '👶', plain(44));
   });
-  who.addSpacer(5); mid((r) => text(r, d.name, bold(14))); who.addSpacer(1); mid((r) => text(r, d.age, plain(11), SUB));
+  who.addSpacer(5); mid((r) => text(r, d.name, bold(14))); who.addSpacer(1); mid((r) => text(r, d.age, plain(11), SUB)); who.addSpacer(5); mid((r) => text(r, `🔄 ${d.time.replace(/^\S+ /, '')}`, bold(11), SUB));
   all.addSpacer(12);
   const side = all.addStack(); side.layoutVertically();
   const top = side.addStack();
@@ -102,7 +104,7 @@ function card(w, d) {
   const row = side.addStack();
   [['🍼', '모유', 'breast'], ['can', '분유', 'formula'], ['💧', '소변', 'pee'], d.sleeping ? ['☀️', '깼어요', 'sleep_end'] : ['🌙', '재우기', 'sleep_start']].forEach(([icon, name, act], i) => {
     if (i) row.addSpacer(6);
-    const b = row.addStack(); b.layoutVertically(); b.backgroundColor = CHIP; b.cornerRadius = 14; b.size = new Size(Math.floor((wide - 18) / 4), 60); b.centerAlignContent(); b.url = `scriptable:///run/${encodeURIComponent(Script.name())}?do=${act}`;
+    const b = row.addStack(); b.layoutVertically(); b.backgroundColor = CHIP; b.cornerRadius = 14; b.size = new Size(Math.floor((wide - 18) / 4), 60); b.centerAlignContent(); b.url = link(act);
     const a = b.addStack(); a.addSpacer();
     if (icon === 'can' && files.fileExists(path('can.png'))) a.addImage(files.readImage(path('can.png'))).imageSize = new Size(26, 26); else text(a, icon === 'can' ? '🥛' : icon, plain(21));
     a.addSpacer(); b.addSpacer(3);
@@ -129,7 +131,7 @@ function photo(w, d) {
 }
 async function build(family, param) {
   const d = await load(), w = new ListWidget(), isPhoto = /사진/.test(param);
-  w.url = SITE; w.refreshAfterDate = new Date(Date.now() + 10 * 60e3);
+  w.url = SITE; w.refreshAfterDate = new Date(Date.now() + 5 * 60e3);
   background(w, family, family === 'small' && isPhoto && !/왼쪽/.test(param) ? `${param} 오른쪽` : param);
   if (d.error) { const t = text(w, d.error, plain(13)); t.lineLimit = 4; t.centerAlignText(); } else if (family === 'medium' && !/기록/.test(param)) card(w, d); else if (family !== 'small') today(w, d, family); else if (isPhoto) photo(w, d); else feed(w, d);
   return w;
@@ -155,7 +157,22 @@ async function clear() {
 }
 async function white() { for (const f of files.listContents(files.documentsDirectory())) if (f.startsWith('aiharu-bg-')) files.remove(path(f.slice(7))); await say('하얀 배경으로 바꿨어요', '몇 분 안에 위젯에 나타나요.'); }
 // 카드의 버튼을 눌렀을 때. 분유는 먹은 양을 물어본다.
+async function send(action, value) {
+  try {
+    const r = new Request(`${SITE}/api/quick`); r.method = 'POST'; r.timeoutInterval = 15; r.headers = { Authorization: `Bearer ${PEN}`, 'Content-Type': 'application/json' }; r.body = JSON.stringify({ action, value });
+    const s = await r.loadString(), code = r.response.statusCode;
+    if (code === 200) { const h = r.response.headers; return [true, s, h[Object.keys(h).find((k) => k.toLowerCase() === 'x-made')]]; }
+    if (code === 401) return [false, '연결이 끊겼어요. 앱의 설정에서 위젯 코드를 새로 만들어 주세요'];
+    return [false, JSON.parse(s).error || '잠시 뒤에 다시 눌러 주세요'];
+  } catch (e) { return [false, '인터넷 연결을 확인하고 다시 눌러 주세요']; }
+}
+async function refresh() {
+  const d = await load(), line = (name, x) => `${name}: ${x ? x.when : '기록 없음'}`;
+  await say(d.error ? '새로 고치지 못했어요' : `${d.time} 기록이에요`, d.error || [d.feeding ? '수유: 먹는 중' : line('수유', d.feed), line(d.sleeping ? '잠듦' : '깸', d.sleep), line('기저귀', d.diaper)].join('\n'));
+  App.close();
+}
 async function record(act) {
+  if (act === 'refresh') return refresh();
   if (!['breast', 'formula', 'pee', 'sleep_start', 'sleep_end'].includes(act)) return;
   let value;
   if (act === 'formula') {
@@ -164,18 +181,24 @@ async function record(act) {
     if (await a.presentAlert() !== 0) return App.close();
     value = a.textFieldValue(0).trim() || undefined;
   }
-  let answer = '인터넷 연결을 확인하고 다시 눌러 주세요', title = '기록하지 못했어요';
+  const [ok, answer, made] = await send(act, value);
+  // 잘못 눌렀을 때 여기서 바로 취소하면 위젯도 함께 맞춰진다.
+  if (!await say(ok ? '아이 하루' : '기록하지 못했어요', answer, '확인', made ? '잘못 눌렀어요 (기록 취소)' : null) && made) { const [gone, said] = await send('undo', made); await say(gone ? '아이 하루' : '취소하지 못했어요', said); }
+  await load(); App.close();
+}
+// 키는 그대로 두고 코드만 내 앱에 있는 새 것으로 바꾼다.
+async function update() {
   try {
-    const r = new Request(`${SITE}/api/quick`); r.method = 'POST'; r.timeoutInterval = 15; r.headers = { Authorization: `Bearer ${PEN}`, 'Content-Type': 'application/json' }; r.body = JSON.stringify({ action: act, value });
-    const s = await r.loadString();
-    if (r.response.statusCode === 200) { title = '아이 하루'; answer = s; } else if (r.response.statusCode === 401) answer = '연결이 끊겼어요. 앱의 설정에서 위젯 코드를 새로 만들어 주세요';
-    else try { answer = JSON.parse(s).error || answer; } catch (e) { /* 기본 안내를 보여준다 */ }
-  } catch (e) { /* 기본 안내를 보여준다 */ }
-  await say(title, answer); App.close();
+    const r = new Request(`${SITE}/widget.js`), code = await r.loadString();
+    if (r.response.statusCode !== 200 || !['SITE', 'KEY', 'PEN'].every((x) => code.includes(`'__${x}__'`))) throw new Error('code');
+    const here = files.isFileStoredIniCloud(module.filename) ? FileManager.iCloud() : files;
+    here.writeString(module.filename, code.replace('__SITE__', SITE).replace('__KEY__', KEY).replace('__PEN__', PEN));
+    await say('최신 코드로 바꿨어요', '몇 분 안에 위젯에 나타나요.');
+  } catch (e) { await say('바꾸지 못했어요', '인터넷 연결을 확인하고 다시 해 주세요.'); }
 }
 async function menu() {
   const a = new Alert(); a.title = '아이 하루 위젯';
-  ['버튼 카드 미리 보기', '오늘 기록 미리 보기', '수유 시간 미리 보기', '사진 미리 보기', '배경을 투명하게', '배경을 하얗게'].forEach((x) => a.addAction(x)); a.addCancelAction('닫기');
+  ['버튼 카드 미리 보기', '오늘 기록 미리 보기', '수유 시간 미리 보기', '사진 미리 보기', '배경을 투명하게', '배경을 하얗게', '위젯 코드를 최신으로'].forEach((x) => a.addAction(x)); a.addCancelAction('닫기');
   const n = await a.presentSheet();
   if (n === 0) await (await build('medium', '')).presentMedium();
   if (n === 1) await (await build('large', '')).presentLarge();
@@ -183,6 +206,7 @@ async function menu() {
   if (n === 3) await (await build('small', '사진')).presentSmall();
   if (n === 4) await clear();
   if (n === 5) await white();
+  if (n === 6) await update();
 }
 if (config.runsInWidget) Script.setWidget(await build(config.widgetFamily, args.widgetParameter || '')); else if (args.queryParameters.do) await record(args.queryParameters.do); else await menu();
 Script.complete();

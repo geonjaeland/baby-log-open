@@ -380,6 +380,18 @@ async function quick(db, env, user, body) {
     return `${SUBTYPES.feed[e.subtype]}${e.amount ? ` ${e.amount}${e.subtype === 'solid' ? 'g' : 'ml'}` : ''} ${minuteText(e.ms)} 기록 완료`;
   }
 
+  // 위젯 버튼을 잘못 눌렀을 때. 그 버튼이 방금 만든 기록 하나만, 10분 안에 되돌린다.
+  if (action === 'undo') {
+    const [, woke, id] = String(value ?? '').match(/^(woke:)?([0-9a-f-]{36})$/) || [], since = now - 10 * 60e3;
+    if (!id) throw bad('취소할 수 없는 기록이에요');
+    const open = woke && await db.prepare(`SELECT 1 FROM baby_log.events WHERE type='sleep' AND end_at IS NULL`).first();
+    if (open) return '다시 잠든 기록이 있어 취소하지 않았어요';
+    const done = woke
+      ? await db.prepare(`UPDATE baby_log.events SET end_at=NULL WHERE id=? AND type='sleep' AND end_at > ?`).bind(id, since).run()
+      : await db.prepare('DELETE FROM baby_log.events WHERE id=? AND member_id=? AND created_at > ?').bind(id, user.member_id, since).run();
+    return done.meta.changes ? '방금 기록을 취소했어요' : '이미 지워진 기록이에요';
+  }
+
   const map = {
     breast: ['feed', 'breast'], breast_l: ['feed', 'breast_l'], breast_r: ['feed', 'breast_r'],
     formula: ['feed', 'formula'], pumped: ['feed', 'pumped'], solid: ['feed', 'solid'],
@@ -398,6 +410,7 @@ async function quick(db, env, user, body) {
     if (open) {
       if (action === 'sleep' && now - open.start_at < 20e3) return '방금 잠든 것으로 기록했어요';
       await db.prepare('UPDATE baby_log.events SET end_at=? WHERE id=? AND end_at IS NULL').bind(now, open.id).run();
+      body.made = `woke:${open.id}`;
       return `일어났어요. ${minuteText(now - open.start_at)} 잤어요`;
     }
     const last = await db.prepare(`SELECT MAX(end_at) AS t FROM baby_log.events WHERE type='sleep'`).first();
@@ -418,7 +431,8 @@ async function quick(db, env, user, body) {
     `SELECT 1 FROM baby_log.events WHERE type=? AND subtype IS NOT DISTINCT FROM ? AND amount IS NOT DISTINCT FROM ? AND title IS NOT DISTINCT FROM ? AND note IS NOT DISTINCT FROM ? AND created_at > ? AND start_at > ?`
   ).bind(e.type, e.subtype, e.amount, e.title, e.note, now - 20e3, now - 20e3).first();
   if (dup) return '방금 같은 기록을 남겼어요';
-  await saveEvent(db, crypto.randomUUID(), e, user.member_id);
+  body.made = crypto.randomUUID(); // 위젯에서 취소할 때 쓸 번호
+  await saveEvent(db, body.made, e, user.member_id);
   // 링크로 기록하면 시리가 읽기 좋은 말로 답한다: 하늘 쉬 쌌어를 기록했어요
   if (body.say) {
     const { name } = (await db.prepare('SELECT name FROM baby_log.baby').first()) || { name: '아기' };
@@ -579,7 +593,12 @@ async function api(req, env) {
 
   const user = (await auth(req, db)) || (isOpen(env) ? await guest(db) : null);
   if (!user) throw new HttpError(401, '로그인이 필요해요');
-  if (route === 'POST /quick') return text(await quick(db, env, user, body));
+  if (route === 'POST /quick') {
+    delete body.made;
+    const res = text(await quick(db, env, user, body));
+    if (body.made) res.headers.set('x-made', body.made);
+    return res;
+  }
   if (user.kind === 'widget') throw new HttpError(403, '위젯 키로는 쓸 수 없는 기능이에요');
 
   // 로그인이 꺼진 동안 만든 초대 코드나 키가, 나중에 로그인을 켠 뒤에도 통하는 일을 막는다.

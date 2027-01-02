@@ -415,11 +415,22 @@ function describe(e) {
   if (e.type === 'note') main = e.note;
   return { emoji, main, hot: !!(d.reactions || stoolHint(d, e.start_at)?.hot), note: e.type === 'note' ? null : [...more, e.note].filter(Boolean).join(' · ') };
 }
+// 왼쪽으로 밀면 수정과 삭제가 나온다. 하나를 밀면 열려 있던 다른 줄은 닫는다.
+const swiped = () => [...document.querySelectorAll('.swipe')].filter((x) => x.scrollLeft > 8);
+function swipeRow(e, item) {
+  const act = (name, cls, fn) => h('button', { type: 'button', class: cls, 'aria-label': `${describe(e).main} ${name}`, onclick: fn }, name);
+  return h('div', { class: 'swipe', onpointerdown: (x) => { for (const o of swiped()) if (o !== x.currentTarget) o.scrollTo({ left: 0, behavior: 'smooth' }); } }, item,
+    act('수정', 'fix', (x) => { x.currentTarget.parentNode.scrollLeft = 0; editEvent(e.type, e); }),
+    act('삭제', 'del', () => attempt(async () => {
+      await call('DELETE', `/events/${e.id}`); await refresh();
+      toast('삭제했어요', '되돌리기', async () => { await call('PUT', `/events/${e.id}`, e); await refresh(); });
+    })));
+}
 function eventRow(e) {
   const d = describe(e);
-  return h('button', { class: `item k-${e.type === 'sleep' && isNap(e.start_at, e.end_at || Date.now()) ? 'nap' : e.type}`, onclick: () => editEvent(e.type, e) }, em(d.emoji),
+  return swipeRow(e, h('button', { class: `item k-${e.type === 'sleep' && isNap(e.start_at, e.end_at || Date.now()) ? 'nap' : e.type}`, onclick: (x) => { const row = x.currentTarget.parentNode; if (row.scrollLeft > 8) row.scrollTo({ left: 0, behavior: 'smooth' }); else editEvent(e.type, e); } }, em(d.emoji),
     h('span', { class: 'grow note' }, h('span', { class: d.hot || (e.type === 'temp' && e.amount >= 38) ? 'hot' : e.type === 'note' ? 'text' : '' }, d.main), h('br'), h('span', { class: 'sub' }, [d.note, e.member].filter(Boolean).join(' · '))),
-    h('span', { class: 'end' }, e.type === 'first' ? '✨' : hm(e.start_at) + (e.type === 'sleep' && e.end_at ? `–${hm(e.end_at)}` : '')));
+    h('span', { class: 'end' }, e.type === 'first' ? '✨' : hm(e.start_at) + (e.type === 'sleep' && e.end_at ? `–${hm(e.end_at)}` : ''))));
 }
 function viewDay() {
   const isToday = day === ymd(Date.now()), from = parse(day).getTime(), to = parse(shift(day, 1)).getTime();
@@ -1489,7 +1500,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || e.key.start
 document.addEventListener('pointerdown', () => keys(false), true);
 document.addEventListener('touchstart', () => {}, { passive: true }); // 이게 있어야 아이폰이 :active를 바로 보여준다
 const quiet = () => { if (ready && S?.baby && !document.hidden && !$('#sheet').open) refresh().catch(() => {}); };
-setInterval(quiet, 20e3);
+setInterval(() => { if (!swiped().length) quiet(); }, 20e3); // 밀어 둔 줄이 저절로 닫히지 않게
 document.addEventListener('visibilitychange', quiet);
 applyNight();
 refresh().catch((e) => {

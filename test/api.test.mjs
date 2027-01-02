@@ -104,6 +104,9 @@ test('보이는 위젯 키는 오늘 기록을 보기만 한다', async () => {
   assert.doesNotMatch(JSON.stringify(d), /비밀 메모|undefined|NaN/);
   for (const [m, p, h] of [['GET', `/w/${token}/pee`, none], ['GET', '/export', { cookie: `s=${token}` }], ['POST', '/quick', { cookie: '', authorization: `Bearer ${token}` }], ['GET', `/v/${'a'.repeat(64)}`, none]]) assert.equal((await req(m, p, m === 'POST' ? { action: 'pee' } : undefined, h)).status, 401, p);
   const writer = (await ok('POST', '/widget-token')).token; assert.equal((await req('GET', `/v/${writer}`, undefined, none)).status, 401, '기록용 키로는 못 본다');
+  const press = async (action, value) => { const r = await req('POST', '/quick', { action, value }, { cookie: '', authorization: `Bearer ${writer}` }); return [await r.text(), r.headers.get('x-made')]; }, count = async () => (await (await req('GET', '/export')).json()).events.length, before = await count();
+  const [, made] = await press('formula', 77); assert.equal(await count(), before + 1); assert.equal((await press('formula', 77))[1], null, '이미 있던 기록은 취소를 권하지 않는다');
+  assert.match((await press('undo', made))[0], /취소했어요/); assert.equal(await count(), before); assert.match((await press('undo', made))[0], /이미 지워진/); assert.match((await press('undo', 'pee'))[0], /취소할 수 없는/); assert.equal(await count(), before);
   for (const x of (await ok('GET', '/devices')).filter((x) => x.kind !== 'web')) await ok('DELETE', `/devices/${x.id}`);
   assert.equal((await req('GET', `/v/${token}`, undefined, none)).status, 401); await ok('DELETE', `/events/${eid}`);
 });
